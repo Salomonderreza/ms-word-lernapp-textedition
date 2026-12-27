@@ -330,3 +330,18 @@ kbd.key-active { background: #ffd43b; color: #1b1b1b; }
 .panelnav .btn-primary { flex: 1 0 100%; }
 .panelnav .btn-ghost { flex: 1 1 0; font-size: 12.5px; padding: 8px 4px; white-space: nowrap; }
 .explanation-text, .instruction { line-height: 1.45; }
+
+/* ---------- Schmale Fenster (z. B. 1366er-Laptop mit 125 % Anzeigegröße) ---------- */
+@media (min-width: 901px) { .app { overflow: hidden; } }
+.editor { font-size: calc(14.67px * max(var(--z), 1.1)); }
+.wreg { overflow: hidden; }
+.wreg-r { flex: none; }
+@container (max-width: 980px) { .reg { padding: 6px 6px 7px; } .reg.an::after { left: 6px; right: 6px; } }
+@container (max-width: 900px) {
+  .band { overflow: hidden; }
+  .rg { padding: 0 4px; }
+  .rg.dehn, .wt-auto { display: none; }
+  .band .rs > .rb { font-size: 0; gap: 0; }
+  .reg:nth-child(4), .reg:nth-child(11) { display: none; }
+}
+@container (max-width: 700px) { .wreg-r .rand, .wt-suche { display: none; } }
