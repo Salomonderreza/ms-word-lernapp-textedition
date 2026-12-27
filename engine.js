@@ -21,16 +21,38 @@ window.Engine = (() => {
     familyLabel: document.getElementById("familyLabel"),
     brandNum: document.getElementById("brandNum"),
     docName: document.getElementById("docName"),
-    keyboardDock: document.getElementById("keyboardDock"),
-    keyboardSvgHost: document.getElementById("keyboardSvgHost"),
     demoCursor: document.getElementById("demoCursor"),
     demoSelectBox: document.getElementById("demoSelectBox"),
     demoRipple: document.getElementById("demoRipple"),
-    pasteFallback: document.getElementById("pasteFallback"),
-    btnPasteFallback: document.getElementById("btnPasteFallback"),
+    uebersicht: document.getElementById("uebersicht"),
+    tastaturGross: document.getElementById("tastaturGross"),
   };
 
+  // ===== TEMPO DER DEMOS =====
+  // Alle Zeiten in Millisekunden. Größere Zahl = langsamer.
+  const TEMPO = {
+    startpause: 1000,   // Ruhe, bevor sich etwas bewegt
+    taste: 1500,        // so lange bleibt eine Taste gedrückt
+    tastenpause: 500,   // Pause zwischen zwei Tasten
+    cursor: 2400,       // Weg des Cursors
+    markierung: 2400,   // Wachsen der Markierung
+  };
+  document.documentElement.style.setProperty("--t-cursor", TEMPO.cursor + "ms");
+  document.documentElement.style.setProperty("--t-markierung", TEMPO.markierung + "ms");
+
+  // Laufende Demo-Timer: werden bei jedem Wechsel abgebrochen, damit eine
+  // Demo nie in die Übung hineinläuft.
+  let demoTimer = [];
+  function spaeter(fn, ms) { demoTimer.push(setTimeout(fn, ms)); }
+  function demoStoppen() { demoTimer.forEach(clearTimeout); demoTimer = []; }
+
   const state = {
+    kombis: new Set(),     // gedrückte Tastenkombinationen, z. B. "strg-l+a"
+    menue: new Set(),      // Befehle aus dem Rechtsklick-Menü
+    klicks: 0,             // 1 = einfach/ziehen, 2 = doppelt, 3 = dreifach
+    knopfZ: 0, knopfY: 0,  // Rückgängig/Wiederholen über die Knöpfe oben
+    status: {},            // Übungs-ID -> "fertig" | "uebersprungen"
+    speicherKey: "",
     missions: [],
     index: 0,
     phase: "erklaerung",   // 'erklaerung' | 'demo' | 'aufgabe'
@@ -75,6 +97,7 @@ window.Engine = (() => {
       p.textContent = text;
       editor.appendChild(p);
     });
+    WordUI.status(getPlainText(), "");
   }
 
   // Wandelt einen Zeichen-Offset (über den gesamten Text, Absätze durch
@@ -171,14 +194,42 @@ window.Engine = (() => {
     "Backspace", "Delete",
   ]);
 
+  // Übersetzt einen Tastendruck in die Tasten-IDs der Übungsdaten (keys)
+  const TASTEN_ID = {
+    arrowleft: "pfeil-links", arrowright: "pfeil-rechts", arrowup: "pfeil-hoch", arrowdown: "pfeil-runter",
+    home: "pos1", end: "ende", delete: "entf",
+  };
+  function merkeKombi(e, strg, key) {
+    if (["control", "shift", "alt", "meta", "altgraph"].includes(key)) return;
+    let umschalt = e.shiftKey;
+    if (strg && umschalt && key === "z") { key = "y"; umschalt = false; }   // andere Schreibweise für Wiederholen
+    state.kombis.add([strg && "strg-l", umschalt && "shift-l", TASTEN_ID[key] || key].filter(Boolean).join("+"));
+  }
+
   function markMethod(method) { state.lastMethod = method; }
 
-  editor.addEventListener("mousedown", () => markMethod("maus"));
+  editor.addEventListener("mousedown", (e) => {
+    markMethod("maus");
+    if (e.button === 0) state.klicks = e.detail;
+  });
   editor.addEventListener("dblclick", () => markMethod("maus"));
+
+  // Dreifachklick: Der Browser markiert bis an den Anfang des nächsten
+  // Absatzes. Beim Überschreiben würden beide Absätze zusammenkleben —
+  // deshalb endet die Markierung hier genau am Absatzende.
+  editor.addEventListener("click", (e) => {
+    if (e.detail < 3 || state.phase !== "aufgabe") return;
+    const p = e.target.closest && e.target.closest("#editor p");
+    if (!p || !p.textContent) return;
+    const start = offsetFromPosition(p, 0);
+    setSelectionByOffsets(start, start + p.textContent.length);
+    runCheck();
+  });
 
   editor.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    merkeKombi(e, mod, key);
     if (NAV_AND_SELECT_KEYS.has(e.key) || (mod && ["a", "x", "c", "v", "z", "y"].includes(key))) {
       markMethod("tastatur");
     }
@@ -228,48 +279,65 @@ window.Engine = (() => {
     setTimeout(afterManualEdit, 0);
   });
 
+  // Fügt reinen Text über die Bearbeitungsbefehle des Browsers ein, damit
+  // Strg+Z auch das Einfügen wieder rückgängig machen kann.
   function insertTextAtCursor(text) {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) return false;
-    const range = sel.getRangeAt(0);
-    range.deleteContents();
-    const node = document.createTextNode(text);
-    range.insertNode(node);
-    const p = node.parentElement;
-    if (p) p.normalize();
-    range.setStartAfter(node);
-    range.setEndAfter(node);
-    sel.removeAllRanges();
-    sel.addRange(range);
+    const zeilen = text.replace(/\r/g, "").replace(/\n+$/, "").split(/\n+/);
+    zeilen.forEach((z, i) => {
+      if (i > 0) document.execCommand("insertParagraph");
+      if (z) document.execCommand("insertText", false, z);
+    });
     return true;
   }
 
+  let pasteKam = false;
   editor.addEventListener("paste", (e) => {
+    pasteKam = true;
+    e.preventDefault();
     let text = "";
     try { text = e.clipboardData ? e.clipboardData.getData("text/plain") : ""; } catch (err) {}
-    if (!text) {
-      // Browser liefert keine (oder keine erlaubten) Zwischenablage-Daten
-      // — auf die eigene, interne Zwischenablage zurückgreifen.
-      text = state.appClipboard || "";
-      if (!text) return;
-      e.preventDefault();
-      insertTextAtCursor(text);
-    }
-    setTimeout(afterManualEdit, 0);
+    // Liefert der Browser nichts, gilt die eigene, interne Zwischenablage.
+    text = text || state.appClipboard;
+    if (text && insertTextAtCursor(text)) setTimeout(afterManualEdit, 0);
   });
 
-  // Zusätzlicher Klick-Fallback: manche Schul-/Verwaltungs-Browser
-  // unterdrücken das Paste-Ereignis komplett (auch das Abfangen oben greift
-  // dann nicht). Dieser Button braucht kein Paste-Ereignis — er nutzt direkt
-  // die selbst gemerkte Zwischenablage per Klick.
-  if (el.btnPasteFallback) {
-    el.btnPasteFallback.addEventListener("mousedown", (e) => e.preventDefault());
-    el.btnPasteFallback.addEventListener("click", () => {
-      if (!state.appClipboard) return;
-      const ok = insertTextAtCursor(state.appClipboard);
-      if (ok) { markMethod("tastatur"); afterManualEdit(); }
-    });
+  // Manche Schul-Browser unterdrücken das Einfügen komplett. Kommt nach
+  // Strg+V kein Einfüge-Ereignis an, fügen wir selbst ein.
+  editor.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "v" || state.phase !== "aufgabe") return;
+    pasteKam = false;
+    setTimeout(() => {
+      if (!pasteKam && state.appClipboard && insertTextAtCursor(state.appClipboard)) afterManualEdit();
+    }, 150);
+  });
+
+  // Befehle aus Menüband und Kontextmenü
+  function befehl(cmd, ausMenue) {
+    if (state.phase !== "aufgabe") { WordUI.hinweis("Gehe zuerst zur Übung – dann kannst du hier arbeiten."); return; }
+    editor.focus();
+    markMethod("maus");
+    const leer = window.getSelection().isCollapsed;
+    if ((cmd === "cut" || cmd === "copy") && leer) { WordUI.hinweis("Markiere zuerst einen Text."); return; }
+    if (cmd === "paste") {
+      if (!state.appClipboard) { WordUI.hinweis("Die Zwischenablage ist leer. Kopiere zuerst etwas."); return; }
+      insertTextAtCursor(state.appClipboard);
+    } else {
+      document.execCommand({ markieren: "selectAll" }[cmd] || cmd);
+    }
+    if (ausMenue) state.menue.add(cmd);
+    if (cmd === "undo") state.knopfZ++;
+    if (cmd === "redo") state.knopfY++;
+    afterManualEdit();
   }
+  WordUI.verbinden(befehl);
+
+  editor.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (state.phase !== "aufgabe") return;
+    WordUI.menueAuf(e.clientX, e.clientY, !window.getSelection().isCollapsed, !!state.appClipboard);
+  });
 
   // -----------------------------------------------------------
   // Demo-Player: rein visuelle Overlays. Sie verändern niemals die
@@ -304,15 +372,15 @@ window.Engine = (() => {
     showDemoCursorAt(fromOffset);
     // kurze Pause, damit der Startpunkt sichtbar ist, dann bewegen
     requestAnimationFrame(() => {
-      setTimeout(() => {
+      spaeter(() => {
         const r = rectFor(toOffset, toOffset);
         el.demoCursor.style.left = r.left + "px";
         el.demoCursor.style.top = r.top + "px";
-        setTimeout(() => {
+        spaeter(() => {
           flashRippleAt(r.left, r.top + r.height / 2);
           if (onDone) onDone();
-        }, 950);
-      }, 300);
+        }, TEMPO.cursor + 50);
+      }, TEMPO.startpause);
     });
   }
 
@@ -334,14 +402,14 @@ window.Engine = (() => {
     el.demoSelectBox.style.left = start.left + "px";
     el.demoSelectBox.style.width = "0px";
     requestAnimationFrame(() => {
-      setTimeout(() => {
+      spaeter(() => {
         const lo = Math.min(fromOffset, toOffset);
         const hi = Math.max(fromOffset, toOffset);
         const full = rectFor(lo, hi);
         el.demoSelectBox.style.left = full.left + "px";
         el.demoSelectBox.style.width = full.width + "px";
-        setTimeout(() => { if (onDone) onDone(); }, 600);
-      }, 200);
+        spaeter(() => { if (onDone) onDone(); }, TEMPO.markierung);
+      }, TEMPO.startpause);
     });
   }
 
@@ -377,87 +445,63 @@ window.Engine = (() => {
   }
 
   // -----------------------------------------------------------
-  // Tastatur-Grafik: statische, deutsch beschriftete QWERTZ-Abbildung.
-  // Zeigt, WO sich Tasten befinden — keine Interaktion nötig.
+  // Tastatur im linken Bereich, direkt unter Erklärung bzw. Aufgabe
+  // (Abbildung: tastatur.js). Gelb = diese Tasten werden gebraucht,
+  // in der Demo = diese Taste wird gerade gedrückt.
   // -----------------------------------------------------------
 
-  const KEY_LAYOUT = [
-    // [id, label, x, y, w, h]
-    ["q", "Q", 10, 10, 34, 34], ["w", "W", 46, 10, 34, 34], ["e", "E", 82, 10, 34, 34],
-    ["r", "R", 118, 10, 34, 34], ["t", "T", 154, 10, 34, 34], ["z", "Z", 190, 10, 34, 34],
-    ["u", "U", 226, 10, 34, 34], ["i", "I", 262, 10, 34, 34], ["o", "O", 298, 10, 34, 34],
-    ["p", "P", 334, 10, 34, 34],
-    ["backspace", "⌫ Rück", 372, 10, 44, 34],
-
-    ["a", "A", 28, 46, 34, 34], ["s", "S", 64, 46, 34, 34], ["d", "D", 100, 46, 34, 34],
-    ["f", "F", 136, 46, 34, 34], ["g", "G", 172, 46, 34, 34], ["h", "H", 208, 46, 34, 34],
-    ["j", "J", 244, 46, 34, 34], ["k", "K", 280, 46, 34, 34], ["l", "L", 316, 46, 34, 34],
-
-    ["shift-l", "⇧ Umschalt", 10, 82, 66, 34], ["y", "Y", 80, 82, 34, 34],
-    ["x", "X", 116, 82, 34, 34], ["c", "C", 152, 82, 34, 34], ["v", "V", 188, 82, 34, 34],
-    ["b", "B", 224, 82, 34, 34], ["n", "N", 260, 82, 34, 34], ["m", "M", 296, 82, 34, 34],
-    ["shift-r", "⇧ Umschalt", 332, 82, 66, 34],
-
-    ["strg-l", "Strg", 10, 118, 50, 34], ["alt", "Alt", 64, 118, 42, 34],
-    ["leertaste", "Leertaste", 110, 118, 180, 34], ["altgr", "Alt Gr", 294, 118, 42, 34],
-    ["strg-r", "Strg", 340, 118, 50, 34],
-
-    // Navigationsblock rechts
-    ["pos1", "Pos1", 420, 10, 46, 34], ["ende", "Ende", 470, 10, 46, 34],
-    ["entf", "Entf", 420, 46, 46, 34],
-
-    ["pfeil-hoch", "↑", 450, 100, 34, 30],
-    ["pfeil-links", "←", 414, 132, 34, 30], ["pfeil-runter", "↓", 450, 132, 34, 30], ["pfeil-rechts", "→", 486, 132, 34, 30],
-  ];
-
-  function buildKeyboardSVG() {
-    const parts = KEY_LAYOUT.map(([id, label, x, y, w, h]) => `
-      <g class="kbd-key" data-key="${id}">
-        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5"></rect>
-        <text x="${x + w / 2}" y="${y + h / 2 + 3.5}" text-anchor="middle">${label}</text>
-      </g>`).join("");
-    return `<svg viewBox="0 0 540 172" xmlns="http://www.w3.org/2000/svg">${parts}</svg>`;
+  function tastaturHTML(m) {
+    if (!isKeyboardMission(m) || !m.keys || !m.keys.length) return "";
+    return `<div class="tastatur" id="tastatur">
+      <button type="button" class="tastatur-bild" id="btnTastaturGross" title="Tastatur vergrößern">${Tastatur.svg()}<span>🔍 Vergrößern</span></button>
+      <div class="kombis">${Tastatur.kombiHTML(m.keys)}</div>
+    </div>`;
   }
 
-  el.keyboardSvgHost.innerHTML = buildKeyboardSVG();
-
-  function highlightKeys(keyIds, { sequential = true, onDone } = {}) {
-    if (!keyIds || !keyIds.length) { if (onDone) onDone(); return; }
-    el.keyboardDock.querySelectorAll(".kbd-key").forEach(g => g.classList.remove("key-active"));
-    const modifiers = keyIds.filter(k => ["strg-l", "strg-r", "shift-l", "shift-r", "alt", "altgr"].some(m => k.startsWith(m.split("-")[0])));
-    const others = keyIds.filter(k => !modifiers.includes(k));
-
-    function activate(id) {
-      const g = el.keyboardDock.querySelector(`.kbd-key[data-key="${id}"]`);
-      if (g) g.classList.add("key-active");
-    }
-
-    modifiers.forEach(activate);
-    if (!sequential || others.length === 0) {
-      others.forEach(activate);
-      setTimeout(() => onDone && onDone(), 900);
-      return;
-    }
-    let i = 0;
-    const step = () => {
-      if (i > 0) {
-        const prev = el.keyboardDock.querySelector(`.kbd-key[data-key="${others[i - 1]}"]`);
-        if (prev) prev.classList.remove("key-active");
-      }
-      if (i < others.length) {
-        activate(others[i]);
-        i++;
-        setTimeout(step, 500);
-      } else {
-        setTimeout(() => onDone && onDone(), 500);
-      }
-    };
-    step();
+  function tastaturStarten(m) {
+    const btn = document.getElementById("btnTastaturGross");
+    if (!btn) return;
+    zeigeTasten(m.keys);
+    btn.addEventListener("click", () => {
+      el.tastaturGross.innerHTML = `<div class="fenster-kopf"><h2>Diese Tasten brauchst du</h2>
+        <button type="button" class="btn btn-ghost" data-zu>Schließen</button></div>${Tastatur.svg()}<div class="kombis">${Tastatur.kombiHTML(m.keys)}</div>`;
+      m.keys.forEach(k => el.tastaturGross.querySelector(`.kbd-key[data-key="${k}"]`)?.classList.add("key-active"));
+      el.tastaturGross.showModal();
+    });
   }
 
-  function clearKeyHighlights() {
-    el.keyboardDock.querySelectorAll(".kbd-key").forEach(g => g.classList.remove("key-active"));
+  function zeigeTasten(ids, schritt) {
+    const host = document.getElementById("tastatur");
+    if (!host) return;
+    host.querySelectorAll(".key-active").forEach(k => k.classList.remove("key-active"));
+    ids.forEach(id => host.querySelector(`.kbd-key[data-key="${id}"]`)?.classList.add("key-active"));
+    host.querySelectorAll(".kombi").forEach((k, i) => {
+      if (schritt === undefined || schritt === i) k.querySelectorAll("kbd").forEach(t => {
+        if (ids.includes(t.dataset.key)) t.classList.add("key-active");
+      });
+    });
   }
+
+  // Spielt die Tastenfolge langsam ab: erst Strg/Umschalt halten, dann die
+  // zweite Taste dazu. Danach bleiben alle benötigten Tasten markiert.
+  function tastenAbspielen(m, onDone) {
+    const folge = [];
+    Tastatur.schritte(m.keys).forEach((s, i) => {
+      s.forEach((_, n) => folge.push([s.slice(0, n + 1), i]));
+      folge.push([[], i]);
+    });
+    let t = TEMPO.startpause;
+    zeigeTasten([]);
+    folge.forEach(([ids, i]) => {
+      spaeter(() => zeigeTasten(ids, i), t);
+      t += ids.length ? TEMPO.taste : TEMPO.tastenpause;
+    });
+    spaeter(() => { zeigeTasten(m.keys); onDone(); }, t);
+  }
+
+  [el.tastaturGross, el.uebersicht].forEach(d => d.addEventListener("click", (e) => {
+    if (e.target === d || e.target.closest("[data-zu]")) d.close();
+  }));
 
   // -----------------------------------------------------------
   // Missions-/Phasen-Steuerung
@@ -466,30 +510,17 @@ window.Engine = (() => {
   function currentMission() { return state.missions[state.index]; }
 
   function isKeyboardMission(m) { return m.method === "tastatur" || m.method === "beides"; }
-  function isClipboardMission(m) { return m.family === "C1" || m.family === "C2" || m.family === "C3"; }
-
-  function renderKeyboardDock(m) {
-    if (isKeyboardMission(m) && m.keys && m.keys.length) {
-      el.keyboardDock.hidden = false;
-    } else {
-      el.keyboardDock.hidden = true;
-      clearKeyHighlights();
-    }
-  }
-
   function setPhase(phase) {
     state.phase = phase;
+    demoStoppen();
     hideDemoOverlays();
+    WordUI.menueZu();
     render();
   }
 
   function render() {
     const m = currentMission();
-    el.docName.textContent = "Mission " + (state.index + state.startNumber) + " – " + m.title + ".docx";
-    renderKeyboardDock(m);
-    if (el.pasteFallback) {
-      el.pasteFallback.hidden = !(state.phase === "aufgabe" && isClipboardMission(m));
-    }
+    el.docName.textContent = "Übung " + (state.index + state.startNumber) + " – " + m.title;
     if (el.brandNum && m.baustein) el.brandNum.textContent = m.baustein;
     if (m.bausteinLabel) el.familyLabel.textContent = m.bausteinLabel;
 
@@ -497,14 +528,17 @@ window.Engine = (() => {
       editor.contentEditable = "false";
       setParagraphs(m.paragraphs);
       el.panelBody.innerHTML = `
-        <span class="phase-tag">So wird es gemacht!</span>
-        <span class="method-badge">${m.method === "maus" ? "🖱️ Maus" : m.method === "tastatur" ? "⌨️ Tastatur" : "🖱️⌨️ Beides"}</span>
+        <div class="tags"><span class="phase-tag">So wird es gemacht!</span><span class="method-badge">${m.method === "maus" ? "🖱️ Maus" : m.method === "tastatur" ? "⌨️ Tastatur" : "🖱️⌨️ Beides"}</span></div>
         <h2 id="missionTitle">${m.title}</h2>
         <p class="explanation-text">${m.erklaerung}</p>
+        ${tastaturHTML(m)}
         <div class="panelnav">
-          <button class="btn btn-ghost" id="btnSkipDemo">Direkt zur Übung →</button>
           <button class="btn btn-primary" id="btnZurDemo">Demo ansehen →</button>
+          <button class="btn btn-ghost" id="btnSkipDemo">Direkt zur Übung →</button>
+          <button class="btn btn-ghost" id="btnUeberspringen">Übung überspringen</button>
         </div>`;
+      tastaturStarten(m);
+      document.getElementById("btnUeberspringen").addEventListener("click", ueberspringen);
       document.getElementById("btnZurDemo").addEventListener("click", () => setPhase("demo"));
       document.getElementById("btnSkipDemo").addEventListener("click", () => setPhase("aufgabe"));
       return;
@@ -517,11 +551,15 @@ window.Engine = (() => {
         <span class="phase-tag demo">Demo</span>
         <h2 id="missionTitle">${m.title}</h2>
         <p class="explanation-text">${m.erklaerung}</p>
+        ${tastaturHTML(m)}
         <div id="demoVisual" class="demo-visual"></div>
         <div class="panelnav">
-          <button class="btn btn-ghost" id="btnDemoNochmal">Nochmal ansehen</button>
           <button class="btn btn-primary" id="btnJetztDu">Jetzt du! →</button>
+          <button class="btn btn-ghost" id="btnDemoNochmal">Demo nochmal ansehen</button>
+          <button class="btn btn-ghost" id="btnUeberspringen">Übung überspringen</button>
         </div>`;
+      tastaturStarten(m);
+      document.getElementById("btnUeberspringen").addEventListener("click", ueberspringen);
       document.getElementById("btnDemoNochmal").addEventListener("click", playDemo);
       document.getElementById("btnJetztDu").addEventListener("click", () => setPhase("aufgabe"));
       playDemo();
@@ -533,6 +571,9 @@ window.Engine = (() => {
       state.lastMethod = null;
       state.ctrlZCount = 0;
       state.ctrlYCount = 0;
+      state.kombis = new Set();
+      state.menue = new Set();
+      state.klicks = state.knopfZ = state.knopfY = 0;
       state.appClipboard = "";
       setParagraphs(m.paragraphs);
       state.seenTexts = new Set([getPlainText().trim()]);
@@ -543,18 +584,19 @@ window.Engine = (() => {
         setSelectionByOffsets(off, off);
       }
       el.panelBody.innerHTML = `
-        <span class="phase-tag aufgabe">Deine Aufgabe</span>
-        <span class="method-badge">${m.method === "maus" ? "🖱️ Mit der Maus" : m.method === "tastatur" ? "⌨️ Mit der Tastatur" : "🖱️⌨️ Maus oder Tastatur"}</span>
+        <div class="tags"><span class="phase-tag aufgabe">Deine Aufgabe</span><span class="method-badge">${m.method === "maus" ? "🖱️ Mit der Maus" : m.method === "tastatur" ? "⌨️ Mit der Tastatur" : "🖱️⌨️ Maus oder Tastatur"}</span></div>
         <h2 id="missionTitle">${m.title}</h2>
         <p class="instruction">${m.aufgabe}</p>
         ${m.hint ? `<div class="hintbox">
           <button class="hint-toggle" id="hintToggle">Tipp anzeigen</button>
           <p class="hint-text" id="hintText" hidden>${m.hint}</p>
         </div>` : ""}
-        <div class="feedback" id="feedback"></div>
+        <div class="feedback" id="feedback" role="status"></div>
+        ${tastaturHTML(m)}
         <div class="panelnav">
-          <button class="btn btn-ghost" id="btnRetry">Neu starten</button>
           <button class="btn btn-primary" id="btnNext" disabled>Weiter →</button>
+          <button class="btn btn-ghost" id="btnRetry">Übung wiederholen</button>
+          <button class="btn btn-ghost" id="btnUeberspringen">Übung überspringen</button>
         </div>`;
       if (m.hint) {
         document.getElementById("hintToggle").addEventListener("click", () => {
@@ -564,6 +606,8 @@ window.Engine = (() => {
           document.getElementById("hintToggle").textContent = show ? "Tipp verbergen" : "Tipp anzeigen";
         });
       }
+      tastaturStarten(m);
+      document.getElementById("btnUeberspringen").addEventListener("click", ueberspringen);
       document.getElementById("btnRetry").addEventListener("click", () => setPhase("aufgabe"));
       document.getElementById("btnNext").addEventListener("click", nextMission);
       editor.focus();
@@ -573,6 +617,7 @@ window.Engine = (() => {
 
   function playDemo() {
     const m = currentMission();
+    demoStoppen();
     hideDemoOverlays();
     const visualHost = document.getElementById("demoVisual");
     if (visualHost) visualHost.innerHTML = "";
@@ -593,19 +638,71 @@ window.Engine = (() => {
     };
 
     if (isKeyboardMission(m) && m.keys && m.keys.length) {
-      highlightKeys(m.keys, { onDone: runVisual });
+      tastenAbspielen(m, runVisual);
     } else {
       runVisual();
     }
   }
 
   function updateProgress() {
-    el.progressFill.style.width = Math.round(state.index / state.missions.length * 100) + "%";
-    const globalNr = state.index + state.startNumber;
-    el.progressLabel.textContent = "Mission " + globalNr + " / " + state.totalCount;
+    const fertig = state.missions.filter(m => state.status[m.id] === "fertig").length;
+    el.progressFill.style.width = Math.round(fertig / state.missions.length * 100) + "%";
+    el.progressLabel.textContent = "Übung " + (state.index + state.startNumber) + " von " + state.totalCount;
   }
 
-  function runCheck() {
+  // Fortschritt bleibt in diesem Browser gespeichert (kein Server).
+  function speichern() {
+    try { localStorage.setItem(state.speicherKey, JSON.stringify({ index: state.index, status: state.status })); } catch (e) {}
+  }
+  function laden() {
+    try {
+      const d = JSON.parse(localStorage.getItem(state.speicherKey) || "{}");
+      state.status = d.status || {};
+      if (d.index > 0 && d.index < state.missions.length) state.index = d.index;
+    } catch (e) {}
+  }
+
+  // -----------------------------------------------------------
+  // Lösungsweg: Wurde so gearbeitet, wie es die Aufgabe verlangt?
+  // -----------------------------------------------------------
+
+  function wegStimmt(m) {
+    if (m.keys && !Tastatur.schritte(m.keys).every(s => state.kombis.has(s.join("+")))) return false;
+    if (m.klick && !{ doppelt: state.klicks >= 2, dreifach: state.klicks >= 3, ziehen: state.klicks === 1 }[m.klick]) return false;
+    if (m.menue && !m.menue.every(c => state.menue.has(c))) return false;
+    return true;
+  }
+
+  function wegHinweis(m) {
+    const namen = { copy: "Kopieren", cut: "Ausschneiden", paste: "Einfügen" };
+    let weg;
+    if (m.wegText) weg = m.wegText;
+    else if (m.keys && wegStimmt(m) && state.lastMethod === "tastatur") weg = "ein Schritt fehlt noch. Lies die Aufgabe noch einmal genau";
+    else if (m.keys) weg = "nimm diesmal " + (state.lastMethod === "tastatur" ? (m.keys.length === 1 ? "die Taste " : "diese Tasten: ") : "die Tastatur: ") + Tastatur.kombiText(m.keys);
+    else if (m.klick) weg = "nimm diesmal " + { doppelt: "einen Doppelklick", dreifach: "einen Dreifachklick", ziehen: "die gedrückte Maustaste und ziehe" }[m.klick];
+    else if (m.menue) weg = "nimm diesmal das Rechtsklick-Menü: " + m.menue.map(c => namen[c]).join(" und ");
+    else weg = m.method === "maus" ? "nimm diesmal die Maus" : "nimm diesmal die Tastatur";
+    weg = weg.replace("die Taste Rücktaste", "die Rücktaste");
+    const nochmal = m.demo.type === "text-compare" || m.setupOffset ? "Klicke auf „Übung wiederholen“." : "Probiere es gleich noch einmal.";
+    return `Das Ergebnis stimmt, aber ${weg}. ${nochmal}`;
+  }
+
+  // Ergebnis richtig, Weg falsch? Dann sagen, welcher Weg gemeint ist.
+  function pruefeWeg(m, ctx) {
+    if (!state.lastMethod && !state.kombis.size) return;
+    const frei = { ...ctx, method: m.method, ctrlZCount: ctx.ctrlZCount + state.knopfZ, ctrlYCount: ctx.ctrlYCount + state.knopfY };
+    if (m.undoFrei) frei.ctrlZCount = 99;
+    let ergebnis = false;
+    try { ergebnis = !!m.check(frei); } catch (e) {}
+    const fb = document.getElementById("feedback");
+    if (!ergebnis || !fb) return;
+    fb.textContent = wegHinweis(m);
+    fb.className = "feedback hint";
+  }
+
+  // zwischendurch = true: Markierung ändert sich gerade noch (z. B. beim
+  // Ziehen) — dann noch keinen Hinweis zum Lösungsweg geben.
+  function runCheck(zwischendurch) {
     const m = currentMission();
     if (state.phase !== "aufgabe" || state.done) return;
     const sel = readSelection();
@@ -620,9 +717,12 @@ window.Engine = (() => {
       ctrlYCount: state.ctrlYCount,
     };
     let ok = false;
-    try { ok = !!m.check(ctx); } catch (e) { ok = false; }
+    try { ok = !!m.check(ctx) && wegStimmt(m); } catch (e) { ok = false; }
+    if (!ok && zwischendurch !== true) pruefeWeg(m, ctx);
     if (ok) {
       state.done = true;
+      state.status[m.id] = "fertig";
+      speichern();
       const fb = document.getElementById("feedback");
       if (fb) { fb.textContent = "✓ Richtig gemacht! Klicke auf „Weiter“."; fb.className = "feedback ok"; }
       const btn = document.getElementById("btnNext");
@@ -634,34 +734,111 @@ window.Engine = (() => {
   editor.addEventListener("keyup", runCheck);
   editor.addEventListener("mouseup", runCheck);
   document.addEventListener("selectionchange", () => {
-    if (editor.contains(document.activeElement) || document.activeElement === editor) runCheck();
+    WordUI.status(getPlainText(), readSelection().text);
+    if (editor.contains(document.activeElement) || document.activeElement === editor) runCheck(true);
   });
 
+  // Zur nächsten Übung, die noch nicht gelöst ist. Kommt keine mehr, folgt
+  // die Abschlussseite.
   function nextMission() {
-    if (state.index < state.missions.length - 1) {
-      state.index++;
-      updateProgress();
-      setPhase("erklaerung");
-    } else {
-      editor.contentEditable = "false";
-      el.keyboardDock.hidden = true;
-      const done = state.onComplete || {
-        title: "Programm 1a abgeschlossen",
-        text: `Du hast alle ${state.totalCount} Missionen von Programm 1a gemeistert.`,
-      };
-      el.panelBody.innerHTML = `
-        <span class="phase-tag aufgabe">Geschafft! 🎉</span>
-        <h2 id="missionTitle">${done.title}</h2>
-        <p class="explanation-text">${done.text}</p>`;
+    for (let i = state.index + 1; i < state.missions.length; i++) {
+      if (state.status[state.missions[i].id] !== "fertig") { geheZu(i); return; }
     }
+    abschluss();
   }
 
+  function ueberspringen() {
+    const id = currentMission().id;
+    if (state.status[id] !== "fertig") state.status[id] = "uebersprungen";
+    nextMission();
+  }
+
+  function geheZu(i) {
+    state.index = i;
+    speichern();
+    updateProgress();
+    setPhase("erklaerung");
+  }
+
+  function abschluss() {
+    state.phase = "ende";
+    demoStoppen();
+    hideDemoOverlays();
+    editor.contentEditable = "false";
+    speichern();
+    updateProgress();
+    const offen = state.missions.filter(m => state.status[m.id] !== "fertig").length;
+    const done = state.onComplete || {
+      title: "Programm 1a abgeschlossen",
+      text: `Du hast alle ${state.totalCount} Übungen von Programm 1a gemeistert.`,
+    };
+    el.panelBody.innerHTML = offen ? `
+      <span class="phase-tag aufgabe">Fast geschafft!</span>
+      <h2 id="missionTitle">${offen === 1 ? "Eine Übung ist noch offen" : offen + " Übungen sind noch offen"}</h2>
+      <p class="explanation-text">In der Übersicht siehst du, welche Übungen du übersprungen hast. Klicke eine an, um sie nachzuholen.</p>
+      <div class="panelnav"><button class="btn btn-primary" id="btnOffene">Übersicht öffnen</button></div>` : `
+      <span class="phase-tag aufgabe">Geschafft! 🎉</span>
+      <h2 id="missionTitle">${done.title}</h2>
+      <p class="explanation-text">${done.text}</p>`;
+    document.getElementById("btnOffene")?.addEventListener("click", uebersichtOeffnen);
+  }
+
+  // -----------------------------------------------------------
+  // Gesamtüberblick: alle Übungen nach Thema, mit Status, frei anklickbar
+  // -----------------------------------------------------------
+
+  const THEMEN = {
+    A1: "Cursor mit der Maus setzen", A2: "Mit der Maus markieren", A3: "Alles markieren",
+    A4: "Mit der Tastatur markieren", A5: "Bis zum Zeilenanfang oder -ende markieren", A6: "Mit der Tastatur springen",
+    B1: "Text eingeben", B2: "Text überschreiben", B3: "Text löschen", B4: "Rückgängig und Wiederholen",
+    C1: "Ausschneiden und Einfügen", C2: "Kopieren und Einfügen", C3: "Rechtsklick-Menü", T: "Abschlussaufgaben",
+  };
+
+  function uebersichtOeffnen() {
+    const gruppen = new Map();
+    state.missions.forEach((m, i) => {
+      const g = m.family.startsWith("T") ? "T" : m.family;
+      if (!gruppen.has(g)) gruppen.set(g, []);
+      gruppen.get(g).push([m, i]);
+    });
+    const anz = (s) => state.missions.filter(m => state.status[m.id] === s).length;
+    const zeile = ([m, i]) => {
+      const st = state.status[m.id] || "offen", hier = i === state.index && state.phase !== "ende";
+      const wort = { fertig: "gelöst", uebersprungen: "übersprungen", offen: "offen" }[st];
+      return `<li><button type="button" class="ue-zeile ${st}${hier ? " hier" : ""}" data-i="${i}" ${hier ? `aria-current="step"` : ""}>
+        <span class="ue-st" aria-hidden="true">${{ fertig: "✓", uebersprungen: "↷", offen: "" }[st]}</span>
+        <span class="ue-nr">${i + state.startNumber}</span><span class="ue-t">${m.title}</span>
+        <span class="ue-w">${hier ? "hier bist du" : wort}</span></button></li>`;
+    };
+    el.uebersicht.innerHTML = `
+      <div class="fenster-kopf"><div><h2 id="uebersichtTitel">Alle Übungen</h2>
+        <p>${anz("fertig")} von ${state.missions.length} gelöst${anz("uebersprungen") ? `, ${anz("uebersprungen")} übersprungen` : ""}. Klicke eine Übung an, um sie zu öffnen.</p></div>
+        <button type="button" class="btn btn-ghost" data-zu>Schließen</button></div>
+      <div class="ue-gruppen">${[...gruppen].map(([g, l]) => `<section><h3>${THEMEN[g] || g}</h3><ul>${l.map(zeile).join("")}</ul></section>`).join("")}</div>
+      <div class="ue-fuss"><button type="button" class="btn btn-ghost" id="btnLoeschen">Fortschritt löschen und von vorn beginnen</button></div>`;
+    el.uebersicht.querySelectorAll("[data-i]").forEach(b => b.addEventListener("click", () => {
+      el.uebersicht.close();
+      geheZu(+b.dataset.i);
+    }));
+    document.getElementById("btnLoeschen").addEventListener("click", (e) => {
+      if (!e.target.dataset.sicher) { e.target.dataset.sicher = 1; e.target.textContent = "Wirklich alles löschen? Nochmal klicken."; return; }
+      state.status = {};
+      el.uebersicht.close();
+      geheZu(0);
+    });
+    if (!el.uebersicht.open) el.uebersicht.showModal();
+  }
+  document.getElementById("btnUebersicht").addEventListener("click", uebersichtOeffnen);
+
   function start(missions, { familyLabel, startNumber = 1, totalCount, onComplete } = {}) {
+    document.execCommand("defaultParagraphSeparator", false, "p");
     state.missions = missions;
     state.index = 0;
     state.startNumber = startNumber;
     state.totalCount = totalCount || missions.length;
     state.onComplete = onComplete || null;
+    state.speicherKey = "word-1a-ab-" + startNumber;
+    laden();
     if (familyLabel) el.familyLabel.textContent = familyLabel;
     updateProgress();
     setPhase("erklaerung");

@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 
@@ -22,20 +22,21 @@
 
     <div class="progress">
       <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
-      <span class="progress-label" id="progressLabel">Mission 28 / 44</span>
+      <span class="progress-label" id="progressLabel">Übung 28 von 44</span>
     </div>
+
+    <button type="button" class="btn btn-ghost btn-uebersicht" id="btnUebersicht">☰ Alle Übungen</button>
 
     <div id="panelBody"><!-- Erklärung / Demo / Aufgabe – wird von engine.js gerendert --></div>
   </aside>
 
-  <!-- ===== Rechte Spalte: simuliertes Word-Fenster ===== -->
+  <!-- ===== Rechte Spalte: Word-Oberfläche (Menüband usw. baut word-ui.js) ===== -->
   <main class="wordwindow">
-    <div class="titlebar">
-      <span class="titlebar-dot"></span>
-      <span class="titlebar-name" id="docName">Übungsdokument.docx</span>
-    </div>
+    <div id="wordChrome"></div>
 
-    <div class="pagewrap">
+    <div class="pagewrap" id="pagewrap">
+      <div class="lineal-h" id="linealH" aria-hidden="true"></div>
+      <div class="lineal-v" id="linealV" aria-hidden="true"></div>
       <div class="page" id="page">
         <div class="editor" id="editor" contenteditable="false" spellcheck="false"></div>
 
@@ -46,25 +47,26 @@
       </div>
     </div>
 
-    <!-- Fallback fürs Einfügen: funktioniert per Klick, ganz ohne natives
-         Paste-Ereignis — für Browser/Geräte, die Strg+V komplett blockieren -->
-    <div class="paste-fallback" id="pasteFallback" hidden>
-      <button type="button" class="btn btn-ghost" id="btnPasteFallback">📥 Einfügen (falls Strg+V nicht funktioniert)</button>
-    </div>
-
-    <!-- Persistente Tastatur-Abbildung: nur bei Tastatur-Missionen sichtbar -->
-    <div class="keyboarddock" id="keyboardDock" hidden>
-      <div class="keyboarddock-label">Diese Tasten brauchst du:</div>
-      <div id="keyboardSvgHost"></div>
-    </div>
+    <div class="wordhinweis" id="wordHinweis" role="status" hidden></div>
+    <div class="wordstatus" id="wordStatus"></div>
   </main>
 </div>
 
-<script src="engine.js"></script>
-<script src="missionen-baustein-a.js"></script>
-<script src="missionen-baustein-b.js"></script>
-<script src="missionen-baustein-c.js"></script>
-<script src="missionen-abschluss.js"></script>
-<script src="programm-1a-teil2.js"></script>
+<div class="ctxmenue" id="ctxMenue" hidden></div>
+
+<!-- Gesamtüberblick aller Übungen -->
+<dialog class="fenster" id="uebersicht" aria-labelledby="uebersichtTitel"></dialog>
+
+<!-- Vergrößerte Tastatur -->
+<dialog class="fenster tastaturgross" id="tastaturGross" aria-label="Tastatur vergrößert"></dialog>
+
+<script src="tastatur.js?v=3"></script>
+<script src="word-ui.js?v=3"></script>
+<script src="engine.js?v=3"></script>
+<script src="missionen-baustein-a.js?v=3"></script>
+<script src="missionen-baustein-b.js?v=3"></script>
+<script src="missionen-baustein-c.js?v=3"></script>
+<script src="missionen-abschluss.js?v=3"></script>
+<script src="programm-1a-teil2.js?v=3"></script>
 </body>
 </html>

@@ -39,7 +39,7 @@
     totalCount: 44,
     onComplete: {
       title: "Programm 1a komplett abgeschlossen! 🎉",
-      text: "Ihr habt alle 44 Missionen gemeistert — Navigation, Markieren, Texteingabe, Löschen, Undo/Redo, Zwischenablage und die Abschlussaufgaben.",
+      text: "Ihr habt alle 44 Übungen gemeistert — Navigation, Markieren, Texteingabe, Löschen, Undo/Redo, Zwischenablage und die Abschlussaufgaben.",
     },
   });
 })();

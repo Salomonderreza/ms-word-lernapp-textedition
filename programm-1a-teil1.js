@@ -48,7 +48,7 @@
     totalCount: 44,
     onComplete: {
       title: "Teil 1 abgeschlossen! 🎉",
-      text: "Ihr habt die ersten 27 Missionen gemeistert. Weiter geht es nach den Word-Übungen auf dem Arbeitsblatt nächste Woche mit Teil 2 (Rückgängig/Wiederholen, Zwischenablage und den Abschlussaufgaben).",
+      text: "Ihr habt die ersten 27 Übungen gemeistert. Weiter geht es nach den Word-Übungen auf dem Arbeitsblatt nächste Woche mit Teil 2 (Rückgängig/Wiederholen, Zwischenablage und den Abschlussaufgaben).",
     },
   });
 })();
